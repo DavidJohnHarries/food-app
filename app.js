@@ -70,6 +70,16 @@ function wirePick(row){row.onclick=e=>{e.preventDefault();const id=row.dataset.p
   if(day.sel[id]!=null)return nudge(row);
   const top=row.getBoundingClientRect().top,closing=!!openEd;closeEditor();
   day.sel[id]=1;save();const n=swapRow(row,it);if(closing)holdAnchor(n,top)}}
+function barBottom(){const b=document.querySelector('.datebar');return (b?b.getBoundingClientRect().bottom:0)+8}
+function visBottom(){const vv=window.visualViewport,nav=document.querySelector('nav');let bot=vv?vv.offsetTop+vv.height:innerHeight;if(nav){const t=nav.getBoundingClientRect().top;if(t<bot)bot=t}return bot-8}
+function kbUp(){const vv=window.visualViewport;if(vv&&innerHeight-vv.height>80)return true;const a=document.activeElement;return !!(a&&(a.tagName==='TEXTAREA'||a.tagName==='INPUT')&&a===document.activeElement)}
+function blurEd(){const a=document.activeElement;if(a&&(a.tagName==='TEXTAREA'||a.tagName==='INPUT')&&a.blur)a.blur()}
+function waitKb(){return new Promise(res=>{const vv=window.visualViewport;let done=false,t;const fin=()=>{if(done)return;done=true;if(vv){vv.removeEventListener('resize',on);vv.removeEventListener('scroll',on)}res()};const on=()=>{clearTimeout(t);t=setTimeout(fin,120)};t=setTimeout(fin,350);if(vv){vv.addEventListener('resize',on);vv.addEventListener('scroll',on)}})}
+function smoothY(to,ms){const from=scrollY;to=Math.max(0,to);if(Math.abs(to-from)<1)return Promise.resolve();ms=ms||280;return new Promise(res=>{const t0=performance.now(),ease=p=>1-Math.pow(1-p,3);const step=now=>{const p=Math.min(1,(now-t0)/ms);scrollTo(scrollX,from+(to-from)*ease(p));if(p<1)requestAnimationFrame(step);else res()};requestAnimationFrame(step)})}
+function revealRow(el){if(!el||!el.isConnected)return Promise.resolve();const r=el.getBoundingClientRect(),top=barBottom(),bot=visBottom();if(r.top>=top-0.5&&r.bottom<=bot+0.5)return Promise.resolve();return smoothY(scrollY+(r.top-top),280)}
+let vvOff=null;
+function stopKbWatch(){if(vvOff){vvOff();vvOff=null}}
+function watchKb(el){stopKbWatch();if(!el)return;const vv=window.visualViewport;const fn=()=>{if(!el.isConnected)return;const r=el.getBoundingClientRect(),top=barBottom(),bot=visBottom();let dy=0;if(r.top<top)dy=r.top-top;else if(r.bottom>bot)dy=r.bottom-bot;if(dy)scrollTo(scrollX,scrollY+dy)};if(vv){vv.addEventListener('resize',fn);vv.addEventListener('scroll',fn)}window.addEventListener('resize',fn);vvOff=()=>{if(vv){vv.removeEventListener('resize',fn);vv.removeEventListener('scroll',fn)}window.removeEventListener('resize',fn)};requestAnimationFrame(fn)}
 function edCancel(wrap){
  const h=wrap.getBoundingClientRect().height;wrap.style.height=h+'px';
  if(edDrive){for(const it of edDrive.items){if(!it.done&&it.anim.effect&&it.anim.effect.target===wrap)it.done=true}}
@@ -79,22 +89,30 @@ function edKick(){
  if(!edDrive||edDrive.raf)return;
  const step=now=>{
   const d=edDrive;d.raf=0;
-  for(const it of d.items){if(it.done)continue;it.anim.currentTime=Math.min(it.ms,now-it.t0);if(it.anim.currentTime>=it.ms){it.done=true;it.ondone&&it.ondone()}}
-  if(d.el&&d.el.isConnected){const drift=d.el.getBoundingClientRect().top-d.top;if(drift)window.scrollTo(window.scrollX,window.scrollY+drift)}
+  // Compensate only for our height changes above the anchor so iOS keyboard scroll is not undone.
+  for(const it of d.items){if(it.done)continue;it.anim.currentTime=Math.min(it.ms,now-it.t0);
+   const wrap=it.anim.effect&&it.anim.effect.target,h=wrap?wrap.getBoundingClientRect().height:it.lastH,dh=(it.lastH||0)-h;it.lastH=h;
+   if(d.el&&d.el.isConnected&&wrap&&dh){const wr=wrap.getBoundingClientRect(),er=d.el.getBoundingClientRect();if(wr.top<er.top-0.5)scrollTo(scrollX,scrollY-dh)}
+   if(it.anim.currentTime>=it.ms){it.done=true;it.ondone&&it.ondone()}}
   if(d.items.some(it=>!it.done))d.raf=requestAnimationFrame(step);else edDrive=null};
  edDrive.raf=requestAnimationFrame(step)}
 function edGo(wrap,from,to,ms,ondone){
  const anim=wrap.animate([{height:from+'px'},{height:to+'px'}],{duration:ms,easing:'ease',fill:'forwards'});
  anim.pause();anim.currentTime=0;
  if(!edDrive)edDrive={items:[],el:null,top:0,raf:0};
- edDrive.items.push({anim,t0:performance.now(),ms,ondone,done:false});edKick();return anim}
+ edDrive.items.push({anim,t0:performance.now(),ms,ondone,done:false,lastH:from});edKick();return anim}
 function holdAnchor(el,top){if(!edDrive)edDrive={items:[],el:null,top:0,raf:0};edDrive.el=el;edDrive.top=top;edKick()}
 function closeEditor(after){
- const uid=openEd;openEd=null;const block=uid&&document.querySelector(`.exblock[data-block="${uid}"]`);if(!block){after&&after();return}
+ const waiting=kbUp();blurEd();stopKbWatch();
+ const uid=openEd;openEd=null;const block=uid&&document.querySelector(`.exblock[data-block="${uid}"]`);
+ if(!block){const go=()=>{if(after)after()};waiting?waitKb().then(go):go();return}
  const wrap=block.querySelector('.exed-wrap'),btn=block.querySelector('.nbtn');
  if(btn){btn.classList.remove('open');btn.setAttribute('aria-expanded','false')}
- block.classList.remove('open');if(!wrap){after&&after();return}
- const finish=()=>{if(openEd===uid)return;edCancel(wrap);wrap.style.height='';wrap.innerHTML='';after&&after()};
+ block.classList.remove('open');if(!wrap){if(after)after();return}
+ const finish=()=>{if(openEd===uid)return;edCancel(wrap);wrap.style.height='';wrap.innerHTML='';
+  const switched=openEd&&document.querySelector(`.exblock[data-block="${openEd}"]`);
+  const go=()=>{const created=after&&after();const el=switched||(block.isConnected?block:created);return revealRow(el)};
+  if(waiting)waitKb().then(go);else go()};
  const h=edCancel(wrap);if(h<1){finish();return}
  edGo(wrap,h,0,200,finish)}
 function openNote(id){
@@ -106,6 +124,7 @@ function openNote(id){
   wrap.innerHTML=`<div class="exed"><div class="hint">Note for this item, today only</div><textarea class="inote" placeholder="Add a note…" aria-label="Item note">${esc(cur)}</textarea><button type="button" class="btn sec full nclose">Done</button></div>`;
   const ta=wrap.querySelector('.inote');
   ta.oninput=()=>setInote(id,ta.value);
+  ta.onfocus=()=>watchKb(block);
   wrap.querySelector('.nclose').onclick=e=>{e.preventDefault();e.stopPropagation();closeEditor()}}
  if(btn){btn.classList.add('open');btn.setAttribute('aria-expanded','true')}
  block.classList.add('open');openEd=id;
@@ -117,7 +136,7 @@ function toggleNote(id){
  const top=block?block.getBoundingClientRect().top:null;
  closeEditor();openNote(id);if(block&&top!=null)holdAnchor(block,top)}
 
-function render(){endDrag();openEd=null;
+function render(){endDrag();openEd=null;stopKbWatch();
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===view));
  const a=$('#app');
  if(summary){$('#title').textContent='Summary';a.innerHTML=`<div class="card"><pre id="sum">${esc(summary)}</pre>
